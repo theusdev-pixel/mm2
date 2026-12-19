@@ -1,0 +1,1150 @@
+-- WASD Mobile | PT-BR | Interface preta translúcida
+-- Em Configurações > Interface, toque em Formato para alternar entre WASD e joystick analógico.
+-- Em Combinações, selecione os botões; arraste no modo edição.
+-- V11: joystick analógico e seleção automática conservadora do Shift Lock.
+-- O joystick usa Humanoid:Move, sem enviar teclas ou falsificar o dispositivo.
+-- Integração nativa opcional do criador: BindableEvent WASDNativeShiftToggle
+-- diretamente em PlayerGui. O jogo pode publicar o atributo booleano
+-- WASDNativeShiftActive em PlayerGui para informar seu estado real.
+-- Sem essa integração, o modo nativo depende do botão/teclado do próprio jogo.
+-- Não falsifica o tipo de dispositivo nem simula Shift para forçar o jogo.
+-- Mantém o menu corrigido da V8.
+-- Mantém compartilhamento JSON e perfis anteriores.
+-- Preserva os perfis locais e todas as opções da V6.
+-- A câmera personalizada é experimental; não modifica a sensibilidade nativa do Roblox.
+-- Controles manuais, sem repetição automática de teclas extras.
+-- Em LocalScript normal, WASD e pulo usam a API pública; ações extras
+-- são emitidas por WASDAction. O envio de teclas depende do ambiente.
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local HapticService = game:GetService("HapticService")
+local player = Players.LocalPlayer
+local parent = player:WaitForChild("PlayerGui")
+local NAME = "MobileWASDProGui"
+local FILE = "WASD_Mobile_PTBR.json"
+local ATTR = "WASDMobileLayoutV1"
+local old = parent:FindFirstChild(NAME)
+if old then old:Destroy() end
+
+local function defaults()
+    return {size=52, extraSize=48, transparency=0.42, gap=7, showWASD=true,
+        showExtras=true, showHandle=true, border=true, autoSave=true,
+        squareLayout=false, layoutMode="radial", slideTouch=true, showLabels=false, squareCorners=false, shiftLockMode=true, shiftMode="auto",
+        positions={wasd={0.05,0.59},menu={0.78,0.08},panel={0.5,0.12},
+            Space={0.87,0.72},LeftShift={0.75,0.72},E={0.87,0.53}},
+        keys={Space=true,LeftShift=true,E=true}, styles={}, stableCamera=true, shiftCursor=true, shiftSmooth=120, version=11, joystickSize=150, joystickDeadZone=12,
+        hudLocked=false, minimal=false, vibration=false, deadZone=43, touchPadding=0,
+        cameraPad=false, sensitivityX=100, sensitivityY=100, quickTools=false,
+        feedback=true}
+end
+local config = defaults()
+local function number(v,lo,hi,d)
+    if type(v)=="number" and v==v and v>-math.huge and v<math.huge then return math.clamp(v,lo,hi) end
+    return d
+end
+local function applyConfig(t)
+    config=defaults()
+    if type(t)~="table" then return end
+    for _,k in ipairs({"showWASD","showExtras","showHandle","border","autoSave","squareLayout","squareCorners","shiftLockMode","slideTouch","showLabels","stableCamera","hudLocked","minimal","vibration","cameraPad","quickTools","feedback","shiftCursor"}) do
+        if type(t[k])=="boolean" then config[k]=t[k] end
+    end
+    if t.shiftMode=="auto" or t.shiftMode=="native" or t.shiftMode=="local" or t.shiftMode=="off" then
+        config.shiftMode=t.shiftMode
+    elseif t.shiftLockMode==false then
+        config.shiftMode="native"
+    end
+    config.shiftLockMode=config.shiftMode=="auto" or config.shiftMode=="local"
+    if t.layoutMode=="radial" or t.layoutMode=="normal" or t.layoutMode=="square" or t.layoutMode=="joystick" then config.layoutMode=t.layoutMode end
+    config.size=number(t.size,30,95,config.size)
+    config.extraSize=number(t.extraSize,30,95,config.extraSize)
+    config.transparency=number(t.transparency,0,0.9,config.transparency)
+    config.gap=number(t.gap,2,20,config.gap)
+    config.deadZone=number(t.deadZone,10,100,config.deadZone)
+    config.touchPadding=number(t.touchPadding,0,30,config.touchPadding)
+    config.sensitivityX=number(t.sensitivityX,25,250,config.sensitivityX)
+    config.sensitivityY=number(t.sensitivityY,25,250,config.sensitivityY)
+    config.shiftSmooth=number(t.shiftSmooth,60,300,config.shiftSmooth)
+    config.joystickSize=number(t.joystickSize,90,220,config.joystickSize)
+    config.joystickDeadZone=number(t.joystickDeadZone,0,40,config.joystickDeadZone)
+    if type(t.positions)=="table" then
+        for k,v in pairs(t.positions) do
+            if type(k)=="string" and type(v)=="table" then
+                config.positions[k]={number(v[1],0,1,0.5),number(v[2],0,1,0.5)}
+            end
+        end
+    end
+    if type(t.keys)=="table" then
+        config.keys={}
+        for k,v in pairs(t.keys) do if type(k)=="string" and v==true then config.keys[k]=true end end
+    end
+    if type(t.styles)=="table" then
+        for id,v in pairs(t.styles) do
+            if type(id)=="string" and type(v)=="table" then
+                local st={}
+                if type(v.width)=="number" then st.width=number(v.width,25,160,config.extraSize) end
+                if type(v.height)=="number" then st.height=number(v.height,25,160,config.extraSize) end
+                if type(v.transparency)=="number" then st.transparency=number(v.transparency,0,0.95,config.transparency) end
+                if type(v.radius)=="number" then st.radius=number(v.radius,0,40,8) end
+                if type(v.label)=="boolean" then st.label=v.label end
+                if type(v.border)=="boolean" then st.border=v.border end
+                if type(v.toggle)=="boolean" then st.toggle=v.toggle end
+                if type(v.hitbox)=="number" then st.hitbox=number(v.hitbox,0,30,0) end
+                config.styles[id]=st
+            end
+        end
+    end
+end
+local function readJSON(file,attr)
+    local raw
+    if type(readfile)=="function" then
+        local ok,v=pcall(readfile,file); if ok and type(v)=="string" then raw=v end
+    end
+    raw=raw or player:GetAttribute(attr)
+    if type(raw)=="string" then
+        local ok,t=pcall(HttpService.JSONDecode,HttpService,raw)
+        if ok and type(t)=="table" then return t end
+    end
+    return nil
+end
+applyConfig(readJSON(FILE,ATTR))
+local PROFILE_FILE="WASD_Mobile_HUDs.json"
+local PROFILE_ATTR="WASDMobileHUDsV1"
+local profileData=readJSON(PROFILE_FILE,PROFILE_ATTR) or {}
+local profiles=type(profileData.slots)=="table" and profileData.slots or {}
+local selectedSlot=math.floor(number(profileData.selected,1,5,1))
+local activeSlot=nil
+local function saveProfiles()
+    local raw=HttpService:JSONEncode({slots=profiles,selected=selectedSlot})
+    player:SetAttribute(PROFILE_ATTR,raw)
+    if type(writefile)=="function" then return pcall(writefile,PROFILE_FILE,raw) end
+    return false
+end
+local gui=Instance.new("ScreenGui")
+gui.Name=NAME; gui.ResetOnSpawn=false; gui.DisplayOrder=90
+ gui.ZIndexBehavior=Enum.ZIndexBehavior.Sibling; gui.Parent=parent
+local root=Instance.new("Frame",gui)
+root.Name="Area"; root.Size=UDim2.fromScale(1,1); root.BackgroundTransparency=1
+local action=Instance.new("BindableEvent",gui); action.Name="WASDAction"
+local edit=false
+local hidden=false
+local alive=true
+local connections={}
+local function connect(signal,fn)
+    local c=signal:Connect(fn); table.insert(connections,c); return c
+end
+local status
+local function save(force)
+    if not force and not config.autoSave then return end
+    local raw=HttpService:JSONEncode(config)
+    player:SetAttribute(ATTR,raw)
+    local disk=false
+    if type(writefile)=="function" then disk=pcall(writefile,FILE,raw) end
+    if status then status.Text=disk and "Layout salvo no arquivo" or "Layout salvo nesta sessão" end
+end
+local WHITE=Color3.fromRGB(240,240,240)
+local GRAY=Color3.fromRGB(170,170,170)
+local BLACK=Color3.fromRGB(0,0,0)
+local styled={}
+local menuOpen=false
+local extraIds={}
+local function individual(id) return config.styles[id] or {} end
+local function style(obj,radius)
+    obj.BackgroundColor3=BLACK; obj.BackgroundTransparency=config.transparency
+    obj.BorderSizePixel=0
+    local corner=Instance.new("UICorner",obj); corner.CornerRadius=UDim.new(0,radius or 8)
+    local stroke=Instance.new("UIStroke",obj); stroke.ApplyStrokeMode=Enum.ApplyStrokeMode.Border
+    stroke.Color=WHITE; stroke.Thickness=1; stroke.Transparency=0.65; stroke.Enabled=config.border
+    styled[obj]=stroke
+    return obj
+end
+local function button(parentObj,text,w,h)
+    local b=Instance.new("TextButton")
+    b.Size=UDim2.fromOffset(w,h); b.Text=text; b.TextColor3=WHITE
+    b.TextSize=13; b.Font=Enum.Font.GothamMedium; b.AutoButtonColor=false
+    b.Active=true; b.Parent=parentObj; style(b)
+    return b
+end
+local function label(parentObj,text,h)
+    local l=Instance.new("TextLabel",parentObj); l.Size=UDim2.new(1,0,0,h or 24)
+    l.BackgroundTransparency=1; l.TextColor3=GRAY; l.Text=text
+    l.Font=Enum.Font.Gotham; l.TextSize=12; l.TextWrapped=true
+    return l
+end
+local function refreshStyle()
+    for obj,stroke in pairs(styled) do
+        if obj.Parent then
+            local st=extraIds[obj] and individual(extraIds[obj]) or {}
+            obj.BackgroundTransparency=obj:GetAttribute("MenuStyle") and 0.12 or (st.transparency or config.transparency)
+            stroke.Enabled=obj:GetAttribute("MenuStyle")==true or (st.border==nil and config.border or st.border==true)
+            stroke.Transparency=edit and 0.22 or 0.65
+        else styled[obj]=nil end
+    end
+end
+local function screenSize()
+    local s=root.AbsoluteSize
+    return math.max(1,s.X),math.max(1,s.Y)
+end
+local movable={}
+local function place(obj,id,fallback)
+    local p=config.positions[id] or fallback or {0.5,0.5}
+    local w,h=screenSize(); local sz=obj.AbsoluteSize
+    local x=math.clamp(p[1]*w,0,math.max(0,w-sz.X))
+    local y=math.clamp(p[2]*h,0,math.max(0,h-sz.Y))
+    obj.Position=UDim2.fromOffset(x,y)
+    movable[id]={obj=obj,fallback=fallback}
+end
+local function remember(obj,id)
+    local w,h=screenSize(); local p=obj.AbsolutePosition-root.AbsolutePosition
+    config.positions[id]={math.clamp(p.X/w,0,1),math.clamp(p.Y/h,0,1)}
+end
+local function isPress(input)
+    return input.UserInputType==Enum.UserInputType.Touch or input.UserInputType==Enum.UserInputType.MouseButton1
+end
+local drags={}
+local heldInputs={}
+local joystick={input=nil,vector=Vector2.new(0,0)}
+function joystick.reset()
+    joystick.input=nil; joystick.vector=Vector2.new(0,0)
+    if joystick.knob then joystick.knob.Position=UDim2.fromScale(0.5,0.5) end
+end
+function joystick.update(point)
+    local base,knob=joystick.base,joystick.knob
+    if not base or not knob or not base.Visible then joystick.reset(); return end
+    local size=base.AbsoluteSize
+    local radius=math.max(1,(math.min(size.X,size.Y)-knob.AbsoluteSize.X)/2)
+    local delta=point-(base.AbsolutePosition+size/2)
+    local distance=delta.Magnitude
+    local unit=distance>0 and delta/distance or Vector2.new(0,0)
+    local fraction=math.min(1,distance/radius)
+    local dead=config.joystickDeadZone/100
+    local strength=math.clamp((fraction-dead)/(1-dead),0,1)
+    joystick.vector=unit*strength
+    local visual=unit*math.min(distance,radius)
+    knob.Position=UDim2.new(0.5,visual.X,0.5,visual.Y)
+end
+local slideInputs={}
+local toggleTokens={}
+local physicalTouches={}
+local cameraTouches={}
+local cameraDelta=Vector2.new(0,0)
+local lastPulse=0
+local function pulse()
+    if not config.vibration or os.clock()-lastPulse<0.07 then return end
+    lastPulse=os.clock()
+    pcall(function()
+        local device=Enum.UserInputType.Touch
+        if HapticService:IsMotorSupported(device,Enum.VibrationMotor.Small) then
+            HapticService:SetMotor(device,Enum.VibrationMotor.Small,0.35)
+            task.delay(0.045,function() pcall(function() HapticService:SetMotor(device,Enum.VibrationMotor.Small,0) end) end)
+        end
+    end)
+end
+local pickDirection -- definido após a criação do direcional
+local counts={}
+local moveKeys={W=true,A=true,S=true,D=true}
+local combos={}
+local comboSpecs={}
+local function addCombo(a,b)
+    local id=a.."+"..b
+    combos[id]={a,b}
+    table.insert(comboSpecs,{id,(a=="LeftShift" and "SHIFT" or a).."+"..(b=="LeftShift" and "SHIFT" or b)})
+end
+for _,pair in ipairs({{"W","A"},{"W","D"},{"S","A"},{"S","D"},{"W","S"},{"A","D"}}) do
+    addCombo(pair[1],pair[2])
+end
+for _,k in ipairs({"W","A","S","D","Space","E","Q","R","F"}) do addCombo("LeftShift",k) end
+local locked=false
+local lockHum,oldOffset,oldRotate,lockCam,oldSubject,anchor
+local smoothY,subjectHeight
+local shiftBlend=0
+local function nativeBridge()
+    local event=parent:FindFirstChild("WASDNativeShiftToggle")
+    return event and event:IsA("BindableEvent") and event or nil
+end
+local function nativeActive()
+    local state=parent:GetAttribute("WASDNativeShiftActive")
+    -- LockCenter também pode indicar primeira pessoa: é apenas um sinal
+    -- conservador para não interferir na câmera, não uma confirmação de Shift.
+    return state==true or UIS.MouseBehavior==Enum.MouseBehavior.LockCenter
+end
+local function preferNative()
+    if config.shiftMode=="native" then return true end
+    if config.shiftMode~="auto" then return false end
+    if nativeBridge() or nativeActive() then return true end
+    -- Um teclado detectado não significa que o HUD possa acionar o Shift do jogo.
+    return false
+end
+local function allowLocalCamera()
+    return config.shiftMode=="local" or (config.shiftMode=="auto" and not preferNative())
+end
+-- Camada independente: centro real da tela, sem consumir toques.
+local cursorName=NAME.."ShiftCursor"
+local oldCursor=parent:FindFirstChild(cursorName)
+if oldCursor then oldCursor:Destroy() end
+local cursorGui=Instance.new("ScreenGui")
+cursorGui.Name=cursorName; cursorGui.ResetOnSpawn=false
+cursorGui.IgnoreGuiInset=true; cursorGui.DisplayOrder=89
+pcall(function() cursorGui.ScreenInsets=Enum.ScreenInsets.None end)
+cursorGui.Parent=parent
+local cursor=Instance.new("ImageLabel")
+cursor.Name="MiraShiftLock"; cursor.AnchorPoint=Vector2.new(0.5,0.5)
+cursor.Position=UDim2.fromScale(0.5,0.5); cursor.Size=UDim2.fromOffset(32,32)
+cursor.BackgroundTransparency=1; cursor.Active=false; cursor.Selectable=false
+cursor.Image="rbxasset://textures/MouseLockedCursor.png"
+cursor.Visible=false; cursor.Parent=cursorGui
+local function refreshCursor()
+    cursor.Visible=locked and allowLocalCamera() and config.shiftCursor and not hidden and not menuOpen and not edit
+end
+local refreshShift=function() end
+local function clearShiftLock()
+    locked=false
+    if lockCam and anchor and lockCam.CameraSubject==anchor then
+        if oldSubject and oldSubject.Parent then lockCam.CameraSubject=oldSubject
+        elseif lockHum and lockHum.Parent then lockCam.CameraSubject=lockHum end
+    end
+    if anchor then anchor:Destroy() end
+    if lockHum and lockHum.Parent then
+        lockHum.CameraOffset=oldOffset
+        lockHum.AutoRotate=oldRotate
+    end
+    lockHum=nil; lockCam=nil; anchor=nil; oldSubject=nil; smoothY=nil; subjectHeight=nil; shiftBlend=0
+    refreshCursor(); refreshShift()
+end
+local function setShiftLock(on)
+    if not allowLocalCamera() or on==locked then return end
+    if not on then
+        -- A interface responde já; a câmera termina a transição no render.
+        locked=false
+        if lockHum and lockHum.Parent then lockHum.AutoRotate=oldRotate end
+        refreshCursor(); refreshShift()
+        return
+    end
+    local char=player.Character
+    local hum=char and char:FindFirstChildOfClass("Humanoid")
+    local hrp=char and char:FindFirstChild("HumanoidRootPart")
+    local cam=workspace.CurrentCamera
+    if not hum or not hrp or not cam or hum.Health<=0 or hum.Sit or hum.PlatformStand or cam.CameraType==Enum.CameraType.Scriptable then return end
+    -- Se o jogador tocar durante a saída, inverte a transição sem reiniciar.
+    if lockHum==hum and lockCam==cam and (anchor and cam.CameraSubject==anchor or not anchor and cam.CameraSubject==oldSubject) then
+        locked=true; hum.AutoRotate=false; refreshCursor(); refreshShift(); return
+    end
+    clearShiftLock()
+    lockHum=hum; oldOffset=hum.CameraOffset; oldRotate=hum.AutoRotate
+    lockCam=cam; oldSubject=cam.CameraSubject
+    hum.AutoRotate=false; locked=true; shiftBlend=0
+    if config.stableCamera and oldSubject==hum then
+        local part=Instance.new("Part")
+        part.Name="WASDLocalCameraAnchor"; part.Size=Vector3.new(0.2,0.2,0.2)
+        part.Transparency=1; part.Anchored=true; part.CanCollide=false; part.CanTouch=false; part.CanQuery=false
+        -- Começa no foco existente, em vez de saltar 1,75 studs para o lado.
+        local focus=cam.Focus.Position
+        subjectHeight=math.clamp(focus.Y-hrp.Position.Y,-2,5)
+        smoothY=hrp.Position.Y+subjectHeight
+        part.Position=focus
+        part.Parent=workspace; anchor=part; cam.CameraSubject=part
+    end
+    refreshCursor(); refreshShift()
+end
+
+local virtual
+pcall(function() virtual=game:GetService("VirtualInputManager") end)
+local virtualHeld={}
+local fallbackMoves={}
+local numberSlots={One=1,Two=2,Three=3,Four=4,Five=5,Six=6,Seven=7,Eight=8,Nine=9}
+local toolSlots={}
+local function equipSlot(index)
+    local char=player.Character; local hum=char and char:FindFirstChildOfClass("Humanoid")
+    local backpack=player:FindFirstChildOfClass("Backpack")
+    if not hum or not backpack then return end
+    local available={}
+    for _,container in ipairs({backpack,char}) do
+        for _,obj in ipairs(container:GetChildren()) do if obj:IsA("Tool") then available[obj]=true end end
+    end
+    for i=1,9 do if toolSlots[i] and not available[toolSlots[i]] then toolSlots[i]=nil end end
+    for _,container in ipairs({backpack,char}) do
+        for _,obj in ipairs(container:GetChildren()) do
+            if available[obj] then
+                local found=false; for i=1,9 do if toolSlots[i]==obj then found=true; break end end
+                if not found then for i=1,9 do if not toolSlots[i] then toolSlots[i]=obj; break end end end
+            end
+        end
+    end
+    local tool=toolSlots[index]
+    if tool then if tool.Parent==char then hum:UnequipTools() else hum:EquipTool(tool) end end
+end
+local function dispatch(id,down)
+    if config.quickTools and numberSlots[id] then
+        if down then equipSlot(numberSlots[id]) end
+        action:Fire(id,down); return
+    end
+    if id=="LeftShift" then
+        -- Cada toque dispara apenas uma alternância. Não injeta a tecla Shift.
+        if not down or config.shiftMode=="off" then return end
+        if preferNative() then
+            if lockHum then clearShiftLock() end
+            local bridge=nativeBridge()
+            if bridge then
+                bridge:Fire()
+                if status then status.Text="Solicitação enviada ao Shift do jogo" end
+            else
+                if status then status.Text="Use o Shift ou botão nativo do jogo" end
+            end
+        else
+            setShiftLock(not locked)
+        end
+        refreshShift()
+        return
+    end
+    if moveKeys[id] then
+        fallbackMoves[id]=down or nil
+        action:Fire(id,down)
+        return
+    end
+    local mouse=id=="Mouse1" or id=="Mouse2"
+    local key=not mouse and Enum.KeyCode[id] or nil
+    local used=false
+    if virtual and (mouse or key) and (down or virtualHeld[id]) then
+        used=pcall(function()
+            if mouse then
+                local cam=workspace.CurrentCamera; local v=cam and cam.ViewportSize or Vector2.new(0,0)
+                virtual:SendMouseButtonEvent(math.floor(v.X/2),math.floor(v.Y/2),id=="Mouse1" and 0 or 1,down,game,0)
+            elseif key then virtual:SendKeyEvent(down,key,false,game) end
+        end)
+    end
+    if down then virtualHeld[id]=used or nil else virtualHeld[id]=nil end
+    if moveKeys[id] then fallbackMoves[id]=(down and not used) or nil end
+    if id=="Space" and down and not used then
+        local char=player.Character; local hum=char and char:FindFirstChildOfClass("Humanoid")
+        if hum then hum.Jump=true end
+    end
+    action:Fire(id,down)
+end
+local function transition(input,id,b)
+    local old=heldInputs[input]
+    if old and old.id==id and old.button==b then return end
+    local ids=id and (combos[id] or {id}) or {}
+    local prev=old and old.ids or {}
+    local prevSet,newSet={},{}
+    for _,k in ipairs(prev) do prevSet[k]=true end
+    for _,k in ipairs(ids) do newSet[k]=true end
+    -- Mantém a tecla comum ao passar de uma diagonal para outra direção.
+    for _,k in ipairs(prev) do
+        if not newSet[k] then
+            counts[k]=math.max(0,(counts[k] or 1)-1)
+            if counts[k]==0 then counts[k]=nil; dispatch(k,false) end
+        end
+    end
+    for _,k in ipairs(ids) do
+        if not prevSet[k] then
+            counts[k]=(counts[k] or 0)+1
+            if counts[k]==1 then dispatch(k,true) end
+        end
+    end
+    heldInputs[input]=id and {id=id,ids=ids,button=b} or nil
+    if old and old.button and old.button.Parent then
+        local stillHeld=false
+        for _,other in pairs(heldInputs) do if other.button==old.button then stillHeld=true; break end end
+        if not stillHeld then old.button.BackgroundColor3=BLACK end
+    end
+    if b then b.BackgroundColor3=config.feedback and Color3.fromRGB(75,75,75) or BLACK end
+    if id and (not old or old.id~=id) then pulse() end
+    refreshShift()
+end
+local function press(input,id,b)
+    if heldInputs[input] then return end
+    transition(input,id,b)
+end
+local function release(input)
+    transition(input,nil,nil)
+end
+local function releaseAll()
+    local inputs={}; for input in pairs(heldInputs) do table.insert(inputs,input) end
+    for _,input in ipairs(inputs) do release(input) end
+    joystick.reset()
+    slideInputs={}; toggleTokens={}; physicalTouches={}; cameraTouches={}; cameraDelta=Vector2.new(0,0)
+end
+local function startDrag(input,obj,id)
+    if config.hudLocked then return end
+    drags[input]={obj=obj,id=id,start=Vector2.new(input.Position.X,input.Position.Y),pos=obj.AbsolutePosition-root.AbsolutePosition}
+end
+local function draggable(handle,obj,id,always)
+    handle.InputBegan:Connect(function(input)
+        if isPress(input) and (always or edit) then startDrag(input,obj,id) end
+    end)
+end
+local function attachControl(b,id,moveObj,moveId,hitTarget)
+    local target=hitTarget or b
+    target.InputBegan:Connect(function(input)
+        if not isPress(input) or physicalTouches[input] or (menuOpen and not edit) then return end
+        physicalTouches[input]=true
+        if edit then startDrag(input,moveObj,moveId); return end
+        local st=individual(id)
+        local hasShift=id=="LeftShift" or (combos[id] and table.find(combos[id],"LeftShift"))
+        if st.toggle and not hasShift and not (config.quickTools and numberSlots[id]) then
+            local token=toggleTokens[id]
+            if token then release(token); toggleTokens[id]=nil
+            else token={}; toggleTokens[id]=token; press(token,id,b) end
+        else press(input,id,b) end
+    end)
+end
+connect(UIS.InputChanged,function(input)
+    local owner=joystick.input
+    if owner and (input==owner or (owner.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)) then
+        joystick.update(Vector2.new(input.Position.X,input.Position.Y))
+    end
+    for original,last in pairs(cameraTouches) do
+        if input==original or (original.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement) then
+            local nextPoint=Vector2.new(input.Position.X,input.Position.Y)
+            cameraDelta=cameraDelta+(nextPoint-last); cameraTouches[original]=nextPoint
+        end
+    end
+    if pickDirection then
+        for original in pairs(slideInputs) do
+            local matches=input==original or (original.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)
+            if matches then
+                local id,b=pickDirection(Vector2.new(input.Position.X,input.Position.Y))
+                transition(original,id,b)
+            end
+        end
+    end
+    for original,d in pairs(drags) do
+        local matches=input==original or (original.UserInputType==Enum.UserInputType.MouseButton1 and input.UserInputType==Enum.UserInputType.MouseMovement)
+        if matches and d.obj.Parent then
+            local delta=Vector2.new(input.Position.X,input.Position.Y)-d.start
+            local w,h=screenSize(); local s=d.obj.AbsoluteSize
+            d.obj.Position=UDim2.fromOffset(math.clamp(d.pos.X+delta.X,0,math.max(0,w-s.X)),math.clamp(d.pos.Y+delta.Y,0,math.max(0,h-s.Y)))
+        end
+    end
+end)
+connect(UIS.InputEnded,function(input)
+    if input==joystick.input then joystick.reset() end
+    slideInputs[input]=nil; physicalTouches[input]=nil; cameraTouches[input]=nil
+    local d=drags[input]
+    if d then drags[input]=nil; if d.obj.Parent then remember(d.obj,d.id); save(false) end end
+    release(input)
+end)
+connect(UIS.WindowFocusReleased,function() releaseAll(); clearShiftLock(); drags={} end)
+local renderName="WASDMobilePTBRMovement"
+local wasMoving=false
+RunService:BindToRenderStep(renderName,Enum.RenderPriority.Input.Value+2,function()
+    local x=(fallbackMoves.D and 1 or 0)-(fallbackMoves.A and 1 or 0)
+    local z=(fallbackMoves.S and 1 or 0)-(fallbackMoves.W and 1 or 0)
+    local j=joystick.vector
+    local v=Vector3.new(x+j.X,0,z+j.Y)
+    if v.Magnitude>1 then v=v.Unit end
+    if v.Magnitude>0 or wasMoving then
+        local char=player.Character; local hum=char and char:FindFirstChildOfClass("Humanoid")
+        if hum then hum:Move(v,true) end
+    end
+    wasMoving=v.Magnitude>0
+end)
+local shiftRenderName="WASDMobilePTBRShiftLock"
+RunService:BindToRenderStep(shiftRenderName,Enum.RenderPriority.Camera.Value-1,function(dt)
+    if not lockHum then return end
+    if not allowLocalCamera() then clearShiftLock(); return end
+    local char=player.Character
+    local hrp=char and char:FindFirstChild("HumanoidRootPart")
+    local cam=workspace.CurrentCamera
+    if not lockHum or not lockHum.Parent or lockHum.Health<=0 or cam~=lockCam then clearShiftLock(); return end
+    if not hrp or not cam or lockHum.Sit or lockHum.PlatformStand or cam.CameraType==Enum.CameraType.Scriptable then clearShiftLock(); return end
+    -- Não disputa o controle da câmera com a experiência.
+    if (anchor and cam.CameraSubject~=anchor) or (not anchor and cam.CameraSubject~=oldSubject) then clearShiftLock(); return end
+    local target=locked and 1 or 0
+    -- Interpolação exponencial independente do FPS. 120 ms por padrão.
+    local alpha=1-math.exp(-3.9*math.min(dt,0.1)/(config.shiftSmooth/1000))
+    shiftBlend=shiftBlend+(target-shiftBlend)*alpha
+    if not locked and shiftBlend<0.015 then clearShiftLock(); return end
+    local look=cam.CFrame.LookVector
+    local flat=Vector3.new(look.X,0,look.Z)
+    if locked and flat.Magnitude>0.001 then
+        flat=flat.Unit
+        local facing=hrp.CFrame.LookVector
+        local yaw=Vector3.new(facing.X,0,facing.Z)
+        -- Evita reescrever o CFrame quando a direção já está alinhada.
+        if yaw.Magnitude>0.001 and yaw.Unit:Dot(flat)<0.9995 then
+            local desired=CFrame.lookAt(hrp.Position,hrp.Position+flat)
+            hrp.CFrame=hrp.CFrame:Lerp(desired,1-math.exp(-28*math.min(dt,0.1)))
+        end
+    end
+    if anchor then
+        local targetY=hrp.Position.Y+(subjectHeight or 1.5)
+        if not smoothY or math.abs(targetY-smoothY)>8 or lockHum.FloorMaterial==Enum.Material.Air then
+            smoothY=targetY
+        else
+            smoothY=smoothY+(targetY-smoothY)*(1-math.exp(-12*math.min(dt,0.1)))
+        end
+        local right=cam.CFrame.RightVector
+        local side=Vector3.new(right.X,0,right.Z)
+        if side.Magnitude>0.001 then side=side.Unit end
+        local pos=Vector3.new(hrp.Position.X,smoothY,hrp.Position.Z)+side*(1.75*shiftBlend)
+        -- Só o deslocamento lateral é interpolado; não atrasa o movimento horizontal.
+        anchor.Position=pos
+    else
+        lockHum.CameraOffset=oldOffset+Vector3.new(1.75*shiftBlend,0,0)
+    end
+end)
+connect(player.CharacterRemoving,function() releaseAll(); clearShiftLock(); toolSlots={} end)
+-- Área de câmera independente: aplica apenas o movimento manual, após a câmera padrão.
+local cameraRenderName="WASDMobilePTBRCameraPad"
+RunService:BindToRenderStep(cameraRenderName,Enum.RenderPriority.Camera.Value+1,function()
+    local delta=cameraDelta; cameraDelta=Vector2.new(0,0)
+    if not allowLocalCamera() or not config.cameraPad or edit or hidden or menuOpen or delta.Magnitude==0 then return end
+    local cam=workspace.CurrentCamera
+    if not cam or cam.CameraType==Enum.CameraType.Scriptable then return end
+    local focus=cam.Focus.Position; local offset=cam.CFrame.Position-focus
+    local distance=offset.Magnitude
+    local look=cam.CFrame.LookVector
+    if distance<0.1 then focus=cam.CFrame.Position; offset=-look; distance=1 end
+    local unit=offset.Unit
+    local yaw=math.atan2(unit.X,unit.Z)-delta.X*0.004*config.sensitivityX/100
+    local pitch=math.clamp(math.asin(math.clamp(unit.Y,-1,1))+delta.Y*0.004*config.sensitivityY/100,-1.48,1.48)
+    local direction=Vector3.new(math.sin(yaw)*math.cos(pitch),math.sin(pitch),math.cos(yaw)*math.cos(pitch))
+    if (cam.CFrame.Position-cam.Focus.Position).Magnitude<0.1 then
+        cam.CFrame=CFrame.lookAt(focus,focus-direction); return
+    end
+    local params=RaycastParams.new(); params.FilterType=Enum.RaycastFilterType.Exclude
+    local excluded={}; if player.Character then table.insert(excluded,player.Character) end; if anchor then table.insert(excluded,anchor) end
+    params.FilterDescendantsInstances=excluded; params.RespectCanCollide=true
+    local hit=workspace:Raycast(focus,direction*distance,params)
+    if hit then distance=math.max(0.15,hit.Distance-0.25) end
+    cam.CFrame=CFrame.lookAt(focus+direction*distance,focus)
+end)
+
+local wasd=Instance.new("Frame",root); wasd.BackgroundTransparency=1
+local handle=button(wasd,"ARRASTAR WASD",100,23); handle.TextSize=10
+local pad=Instance.new("Frame",wasd); pad.BackgroundTransparency=1; pad.Active=true
+-- Base circular e manopla de toque. O dedo permanece dono do joystick até soltar.
+joystick.base=button(pad,"",150,150)
+joystick.base.Name="JoystickBase"
+joystick.base:FindFirstChildOfClass("UICorner").CornerRadius=UDim.new(0.5,0)
+joystick.base.Visible=false
+joystick.knob=Instance.new("Frame",joystick.base)
+joystick.knob.Name="JoystickKnob"; joystick.knob.AnchorPoint=Vector2.new(0.5,0.5)
+joystick.knob.Position=UDim2.fromScale(0.5,0.5); joystick.knob.Size=UDim2.fromScale(0.38,0.38)
+joystick.knob.Active=false; style(joystick.knob)
+joystick.knob:FindFirstChildOfClass("UICorner").CornerRadius=UDim.new(0.5,0)
+local wb={}
+local ring={"D","S+D","S","S+A","A","W+A","W","W+D"}
+local directionLabels={W="W",A="A",S="S",D="D",["W+A"]="W+A",["W+D"]="W+D",["S+A"]="S+A",["S+D"]="S+D"}
+local function beginPad(input,id,b)
+    if not isPress(input) or (menuOpen and not edit) then return end
+    if edit then
+        if not drags[input] then startDrag(input,wasd,"wasd") end
+    elseif config.layoutMode=="joystick" then
+        if joystick.input then return end
+        joystick.input=input
+        joystick.update(Vector2.new(input.Position.X,input.Position.Y))
+        pulse()
+    elseif config.slideTouch then
+        if slideInputs[input] then return end
+        slideInputs[input]=true
+        id,b=pickDirection(Vector2.new(input.Position.X,input.Position.Y))
+        transition(input,id,b)
+    elseif id then press(input,id,b) end
+end
+for _,id in ipairs(ring) do
+    local b=button(pad,directionLabels[id],52,52); wb[id]=b
+    b.InputBegan:Connect(function(input) beginPad(input,id,b) end)
+end
+joystick.base.InputBegan:Connect(function(input) beginPad(input,nil,nil) end)
+pad.InputBegan:Connect(function(input)
+    if edit or config.slideTouch or config.layoutMode=="joystick" then beginPad(input,nil,nil) end
+end)
+draggable(handle,wasd,"wasd",true)
+local radius=0
+pickDirection=function(point)
+    if not pad.Visible or not wasd.Visible or edit or config.layoutMode=="joystick" then return nil,nil end
+    local pos,sz=pad.AbsolutePosition,pad.AbsoluteSize
+    local localPoint=point-pos
+    if config.layoutMode=="radial" then
+        local delta=localPoint-sz/2
+        -- Zona neutra central e limite exterior; deslizar fora solta as teclas.
+        if delta.Magnitude<config.size*config.deadZone/100 or delta.Magnitude>radius+config.size*0.76+config.touchPadding then return nil,nil end
+        local sector=math.floor((math.atan2(delta.Y,delta.X)+math.pi/8)/(math.pi/4))%8+1
+        local id=ring[sector]
+        return id,wb[id]
+    end
+    local nearest,dist
+    for id,b in pairs(wb) do
+        if b.Visible then
+            local bp,bs=b.AbsolutePosition,b.AbsoluteSize
+            local d=point-(bp+bs/2)
+            local limit=config.gap/2+2+config.touchPadding
+            if math.abs(d.X)<=bs.X/2+limit and math.abs(d.Y)<=bs.Y/2+limit then
+                if not dist or d.Magnitude<dist then nearest,dist=id,d.Magnitude end
+            end
+        end
+    end
+    return nearest,nearest and wb[nearest] or nil
+end
+local function layoutWASD()
+    releaseAll()
+    local s,g=config.size,config.gap; local top=((config.showHandle and not config.minimal and not config.hudLocked) or edit) and 28 or 0
+    local mode=config.layoutMode
+    local width,height
+    if mode=="joystick" then
+        width=config.joystickSize; height=width
+    elseif mode=="radial" then
+        radius=(s+g)*1.42
+        width=math.ceil(2*radius+s); height=width
+    else
+        width=mode=="square" and (2*s+g) or (3*s+2*g); height=2*s+g
+    end
+    wasd.Size=UDim2.fromOffset(width,top+height)
+    pad.Size=UDim2.fromOffset(width,height); pad.Position=UDim2.fromOffset(0,top)
+    handle.Size=UDim2.new(1,0,0,23); handle.Visible=(config.showHandle and not config.minimal and not config.hudLocked) or edit
+    handle.Text=mode=="joystick" and "ARRASTAR JOYSTICK" or "ARRASTAR WASD"
+    joystick.base.Size=UDim2.fromOffset(width,height)
+    joystick.base.Visible=mode=="joystick"
+    for i,id in ipairs(ring) do
+        local b=wb[id]
+        b.Size=UDim2.fromOffset(s,s); b.TextSize=math.floor(s*(#id>1 and 0.23 or 0.34))
+        b.Text=(config.showLabels or edit) and directionLabels[id] or ""
+        b.Visible=mode~="joystick" and (mode=="radial" or moveKeys[id]==true)
+        b:FindFirstChildOfClass("UICorner").CornerRadius=UDim.new(0,config.squareCorners and 0 or math.floor(s*0.24))
+        if mode=="radial" then
+            local a=(i-1)*math.pi/4
+            b.Position=UDim2.fromOffset(math.floor((width-s)/2+math.cos(a)*radius+0.5),math.floor((height-s)/2+math.sin(a)*radius+0.5))
+        end
+    end
+    if mode=="square" then
+        wb.W.Position=UDim2.fromOffset(0,0)
+        wb.A.Position=UDim2.fromOffset(s+g,0)
+        wb.S.Position=UDim2.fromOffset(0,s+g)
+        wb.D.Position=UDim2.fromOffset(s+g,s+g)
+    elseif mode=="normal" then
+        wb.W.Position=UDim2.fromOffset(s+g,0)
+        wb.A.Position=UDim2.fromOffset(0,s+g)
+        wb.S.Position=UDim2.fromOffset(s+g,s+g)
+        wb.D.Position=UDim2.fromOffset(2*(s+g),s+g)
+    end
+    place(wasd,"wasd",{0.05,0.59})
+end
+local menu=Instance.new("Frame",root); menu.BackgroundTransparency=1; menu.Size=UDim2.fromOffset(126,96)
+local menuDrag=button(menu,"MOVER MENU",126,20); menuDrag.TextSize=10; menuDrag.ZIndex=4
+local settingsBtn=button(menu,"Configurações",126,34); settingsBtn.Position=UDim2.fromOffset(0,23); settingsBtn.ZIndex=4
+local hideBtn=button(menu,"Ocultar controles",126,34); hideBtn.Position=UDim2.fromOffset(0,60); hideBtn.ZIndex=4
+draggable(menuDrag,menu,"menu",true)
+local cameraPad=button(root,"CÂMERA",100,80)
+cameraPad.ZIndex=1
+cameraPad.InputBegan:Connect(function(input)
+    if not isPress(input) or (menuOpen and not edit) then return end
+    if edit then startDrag(input,cameraPad,"cameraPad")
+    else cameraTouches[input]=Vector2.new(input.Position.X,input.Position.Y) end
+end)
+local panel=Instance.new("Frame",root); panel.Size=UDim2.fromOffset(286,304); panel.Visible=false; panel.Active=true; style(panel,12); panel.ZIndex=30; panel.ClipsDescendants=true
+local title=button(panel,"WASD MOBILE  /  PT-BR",240,30); title.Position=UDim2.fromOffset(8,7); title.TextSize=12; title.ZIndex=6
+draggable(title,panel,"panel",true)
+local close=button(panel,"X",26,30); close.Position=UDim2.new(1,-34,0,7); close.ZIndex=6
+close.Activated:Connect(function() panel.Visible=false end)
+local tabs=Instance.new("Frame",panel); tabs.BackgroundTransparency=1; tabs.Position=UDim2.fromOffset(8,44); tabs.Size=UDim2.new(1,-16,0,30); tabs.ZIndex=6
+local tabA=button(tabs,"Interface",85,30); tabA.ZIndex=7
+local tabB=button(tabs,"Teclas",85,30); tabB.ZIndex=7
+local tabC=button(tabs,"Combos",85,30); tabC.ZIndex=7; tabC.TextSize=10
+local tabD=button(tabs,"Individual",60,30); tabD.ZIndex=7; tabD.TextSize=10
+local tabE=button(tabs,"HUD",45,30); tabE.ZIndex=7; tabE.TextSize=11
+local function scroll()
+    local f=Instance.new("ScrollingFrame",panel); f.Position=UDim2.fromOffset(8,81); f.Size=UDim2.new(1,-16,1,-112)
+    f.BackgroundTransparency=1; f.BorderSizePixel=0; f.ScrollBarThickness=6; f.ScrollBarImageColor3=WHITE
+    f.AutomaticCanvasSize=Enum.AutomaticSize.None; f.CanvasSize=UDim2.fromOffset(0,0); f.ZIndex=6
+    f.Active=true; f.ScrollingEnabled=true; f.ScrollingDirection=Enum.ScrollingDirection.Y
+    f.ClipsDescendants=true; f.ScrollBarThickness=6
+    return f
+end
+local prefs=scroll(); local keys=scroll(); keys.Visible=false
+local comboPage=scroll(); comboPage.Visible=false
+local individualPage=scroll(); individualPage.Visible=false
+local hudPage=scroll(); hudPage.Visible=false
+for _,page in ipairs({individualPage,hudPage}) do
+    local l=Instance.new("UIListLayout",page); l.Padding=UDim.new(0,5); l.SortOrder=Enum.SortOrder.LayoutOrder
+end
+local list=Instance.new("UIListLayout",prefs); list.Padding=UDim.new(0,5); list.SortOrder=Enum.SortOrder.LayoutOrder
+local grid=Instance.new("UIGridLayout",keys); grid.CellSize=UDim2.fromOffset(84,34); grid.CellPadding=UDim2.fromOffset(5,5); grid.SortOrder=Enum.SortOrder.LayoutOrder
+local comboGrid=grid:Clone(); comboGrid.Parent=comboPage
+-- Explicit canvas size avoids automatic-size inconsistencies with nested layouts.
+for _,page in ipairs({prefs,keys,comboPage,individualPage,hudPage}) do
+    local layout=page:FindFirstChildOfClass("UIListLayout") or page:FindFirstChildOfClass("UIGridLayout")
+    local function updateCanvas()
+        if not page.Parent then return end
+        page.CanvasSize=UDim2.fromOffset(0,math.ceil(layout.AbsoluteContentSize.Y)+12)
+    end
+    connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"),updateCanvas)
+    connect(page:GetPropertyChangedSignal("AbsoluteSize"),updateCanvas)
+    connect(page:GetPropertyChangedSignal("Visible"),function() if page.Visible then task.defer(updateCanvas) end end)
+    task.defer(updateCanvas)
+end
+status=label(panel,"Arraste no modo edição",22); status.Position=UDim2.new(0,8,1,-27); status.Size=UDim2.new(1,-16,0,22); status.ZIndex=6
+local function showTab(a)
+    prefs.Visible=a==1; keys.Visible=a==2; comboPage.Visible=a==3; individualPage.Visible=a==4; hudPage.Visible=a==5
+    for i,b in ipairs({tabA,tabB,tabC,tabD,tabE}) do b.TextColor3=a==i and WHITE or GRAY end
+end
+tabA.Activated:Connect(function() showTab(1) end)
+tabB.Activated:Connect(function() showTab(2) end)
+tabC.Activated:Connect(function() showTab(3) end)
+tabD.Activated:Connect(function() showTab(4) end)
+tabE.Activated:Connect(function() showTab(5) end); showTab(1)
+
+local specs={{"Space","ESPAÇO"},{"LeftShift","SHIFT"},{"LeftControl","CTRL"},{"LeftAlt","ALT"},{"Tab","TAB"},{"Return","ENTER"},{"Backspace","APAGAR"},{"Escape","ESC"},{"CapsLock","CAPS"},{"Backquote","`"},{"Mouse1","MOUSE 1"},{"Mouse2","MOUSE 2"},{"Up","CIMA"},{"Down","BAIXO"},{"Left","ESQ."},{"Right","DIR."}}
+for c in ("QERTYUIOPFGHJKLZXCVBNM"):gmatch(".") do table.insert(specs,{c,c}) end
+for i,k in ipairs({"Zero","One","Two","Three","Four","Five","Six","Seven","Eight","Nine"}) do table.insert(specs,{k,tostring(i-1)}) end
+for i=1,12 do table.insert(specs,{"F"..i,"F"..i}) end
+for _,spec in ipairs(comboSpecs) do table.insert(specs,spec) end
+local extras={}; local toggles={}; local hitboxes={}
+local refreshIndividual=function() end
+refreshShift=function()
+    local b=extras.LeftShift
+    if not b or not b.Parent then return end
+    local st=individual("LeftShift")
+    local isHeld=counts.LeftShift~=nil
+    local native=preferNative()
+    local lit=(native and parent:GetAttribute("WASDNativeShiftActive")==true) or (allowLocalCamera() and locked)
+    b.BackgroundColor3=(lit or (isHeld and config.feedback and config.shiftMode~="off")) and Color3.fromRGB(65,65,65) or BLACK
+    local caption="SHIFT"
+    if config.shiftMode=="off" then caption="SHIFT OFF"
+    elseif native then caption=nativeBridge() and (lit and "SHIFT ON" or "SHIFT NATIVO") or "SHIFT JOGO"
+    elseif locked then caption="SHIFT ON" end
+    b.Text=st.label==false and "" or caption
+end
+local function visibility()
+    wasd.Visible=not hidden and config.showWASD and (not menuOpen or edit)
+    for id,b in pairs(extras) do
+        b.Visible=not hidden and config.showExtras and (not menuOpen or edit)
+        if hitboxes[id] then hitboxes[id].Visible=b.Visible end
+    end
+    cameraPad.Visible=not hidden and config.cameraPad and (edit or allowLocalCamera()) and (not menuOpen or edit)
+    cameraPad.Text=config.minimal and not edit and "" or "CÂMERA"
+    menuDrag.Visible=not config.minimal and not config.hudLocked
+    hideBtn.Visible=not config.minimal
+    settingsBtn.Position=UDim2.fromOffset(0,menuDrag.Visible and 23 or 0)
+    hideBtn.Position=UDim2.fromOffset(0,menuDrag.Visible and 60 or 37)
+    hideBtn.Text=hidden and "Mostrar controles" or "Ocultar controles"
+end
+local function updateExtras()
+    for i,spec in ipairs(specs) do
+        local id,txt=spec[1],spec[2]; local b=extras[id]
+        if config.keys[id] then
+            if not b then
+                b=button(root,txt,config.extraSize,config.extraSize); extras[id]=b
+                b.ZIndex=3
+                local hit=Instance.new("TextButton",root); hit.Name="Area_"..id
+                hit.Text=""; hit.BackgroundTransparency=1; hit.AutoButtonColor=false; hit.Active=true; hit.ZIndex=2
+                hitboxes[id]=hit
+                attachControl(b,id,b,id); attachControl(b,id,b,id,hit)
+                local function syncHit()
+                    if not b.Parent or not hit.Parent then return end
+                    local padding=individual(id).hitbox or config.touchPadding
+                    hit.Size=UDim2.fromOffset(b.Size.X.Offset+2*padding,b.Size.Y.Offset+2*padding)
+                    hit.Position=UDim2.fromOffset(b.Position.X.Offset-padding,b.Position.Y.Offset-padding)
+                end
+                b:GetPropertyChangedSignal("Position"):Connect(syncHit)
+                b:GetPropertyChangedSignal("Size"):Connect(syncHit)
+            end
+            local st=individual(id)
+            extraIds[b]=id
+            b.Size=UDim2.fromOffset(st.width or config.extraSize,st.height or config.extraSize)
+            b.Text=st.label==false and "" or txt
+            b:FindFirstChildOfClass("UICorner").CornerRadius=UDim.new(0,st.radius or 8)
+            b.BackgroundTransparency=st.transparency or config.transparency
+            styled[b].Enabled=st.border==nil and config.border or st.border==true
+            b.TextScaled=true; local lim=b:FindFirstChildOfClass("UITextSizeConstraint")
+            if not lim then lim=Instance.new("UITextSizeConstraint",b); lim.MinTextSize=8; lim.MaxTextSize=17 end
+            local fallback={0.53+((i-1)%4)*0.10,0.28+(math.floor((i-1)/4)%5)*0.12}
+            place(b,id,fallback)
+            local hit=hitboxes[id]; local padding=st.hitbox or config.touchPadding
+            hit.Size=UDim2.fromOffset(b.Size.X.Offset+2*padding,b.Size.Y.Offset+2*padding)
+            hit.Position=UDim2.fromOffset(b.Position.X.Offset-padding,b.Position.Y.Offset-padding)
+        elseif b then
+            releaseAll(); movable[id]=nil; styled[b]=nil; extraIds[b]=nil; b:Destroy(); extras[id]=nil
+            if hitboxes[id] then hitboxes[id]:Destroy(); hitboxes[id]=nil end
+        end
+        if toggles[id] then toggles[id].Text=(config.keys[id] and "[x] " or "+ ")..txt; toggles[id].TextColor3=config.keys[id] and WHITE or GRAY end
+    end
+    visibility(); refreshShift(); refreshIndividual()
+end
+for i,spec in ipairs(specs) do
+    local id,txt=spec[1],spec[2]
+    local b=button(combos[id] and comboPage or keys,txt,84,34); b.TextSize=11; b.LayoutOrder=i; b.ZIndex=7; toggles[id]=b
+    b.Activated:Connect(function() releaseAll(); config.keys[id]=not config.keys[id] or nil; updateExtras(); save(false) end)
+end
+local order=0
+local function row(h)
+    order=order+1; local f=Instance.new("Frame",prefs); f.Size=UDim2.new(1,-5,0,h or 34); f.BackgroundTransparency=1; f.LayoutOrder=order; f.ZIndex=7; return f
+end
+local refreshers={}
+local function toggle(text,get,set)
+    local f=row(34); local b=button(f,"",100,34); b.Size=UDim2.fromScale(1,1); b.ZIndex=8
+    local function refresh() b.Text=text..": "..(get() and "SIM" or "NÃO") end
+    table.insert(refreshers,refresh); refresh()
+    b.Activated:Connect(function() set(not get()); refresh(); save(false) end)
+end
+local function stepper(text,key,min,max,step,display,apply)
+    local f=row(34); local minus=button(f,"-",35,34); minus.ZIndex=8
+    local plus=button(f,"+",35,34); plus.Position=UDim2.new(1,-35,0,0); plus.ZIndex=8
+    local l=label(f,"",34); l.Position=UDim2.fromOffset(39,0); l.Size=UDim2.new(1,-78,1,0); l.ZIndex=8
+    local function refresh() l.Text=text..": "..display(config[key]) end
+    table.insert(refreshers,refresh); refresh()
+    local function change(delta) config[key]=math.clamp(config[key]+delta,min,max); apply(); refresh(); save(false) end
+    minus.Activated:Connect(function() change(-step) end); plus.Activated:Connect(function() change(step) end)
+end
+local function refreshAll()
+    layoutWASD(); updateExtras(); refreshStyle(); visibility(); place(cameraPad,"cameraPad",{0.65,0.42})
+    for _,f in ipairs(refreshers) do f() end
+end
+local function setEdit(v)
+    if v and config.hudLocked then status.Text="Desbloqueie o HUD primeiro"; return end
+    releaseAll(); clearShiftLock(); drags={}; edit=v; layoutWASD(); refreshStyle(); visibility()
+    status.Text=v and "Arraste os botões para mover" or "Modo jogo ativo"
+end
+toggle("Modo edição",function() return edit end,setEdit)
+do
+    local f=row(34); local b=button(f,"",100,34); b.Size=UDim2.fromScale(1,1); b.ZIndex=8
+    local names={radial="Circular (8 direções)",normal="Normal",square="Quadrado 2x2",joystick="Joystick analógico"}
+    local nextMode={radial="normal",normal="square",square="joystick",joystick="radial"}
+    local function refresh() b.Text="Formato: "..names[config.layoutMode] end
+    table.insert(refreshers,refresh); refresh()
+    b.Activated:Connect(function() config.layoutMode=nextMode[config.layoutMode]; layoutWASD(); refresh(); save(false) end)
+end
+toggle("Deslizar entre direções",function() return config.slideTouch end,function(v) releaseAll(); config.slideTouch=v end)
+toggle("Mostrar letras WASD",function() return config.showLabels end,function(v) config.showLabels=v; layoutWASD() end)
+toggle("Cantos retos WASD",function() return config.squareCorners end,function(v) config.squareCorners=v; layoutWASD() end)
+do
+    local f=row(34); local b=button(f,"",100,34); b.Size=UDim2.fromScale(1,1); b.ZIndex=8
+    local names={auto="Automático",native="Nativo do jogo",["local"]="Personalizado",off="Desativado"}
+    local nextMode={auto="native",native="local",["local"]="off",off="auto"}
+    local info=label(row(48),"",48); info.Size=UDim2.fromScale(1,1); info.TextWrapped=true; info.TextSize=11; info.ZIndex=8
+    local function refresh()
+        b.Text="Shift Lock: "..names[config.shiftMode]
+        if config.shiftMode=="off" then info.Text="Sem alterações de câmera pelo HUD."
+        elseif preferNative() then
+            info.Text=nativeBridge() and "Integração do jogo disponível." or "Use o botão/teclado do jogo. Sem controle nativo universal."
+        else info.Text="Câmera personalizada; alternativa local." end
+    end
+    table.insert(refreshers,refresh); refresh()
+    b.Activated:Connect(function()
+        releaseAll(); clearShiftLock(); config.shiftMode=nextMode[config.shiftMode]
+        config.shiftLockMode=config.shiftMode=="auto" or config.shiftMode=="local"
+        refresh(); refreshShift(); visibility(); save(false)
+    end)
+    local function nativeChanged()
+        if not alive then return end
+        if not allowLocalCamera() and lockHum then clearShiftLock() end
+        if not allowLocalCamera() then cameraTouches={}; cameraDelta=Vector2.new(0,0) end
+        refresh(); refreshShift(); refreshCursor(); visibility()
+    end
+    connect(UIS:GetPropertyChangedSignal("MouseBehavior"),nativeChanged)
+    connect(UIS:GetPropertyChangedSignal("KeyboardEnabled"),nativeChanged)
+    connect(player:GetPropertyChangedSignal("DevEnableMouseLock"),nativeChanged)
+    connect(parent:GetAttributeChangedSignal("WASDNativeShiftActive"),nativeChanged)
+    connect(parent.ChildAdded,function(obj) if obj.Name=="WASDNativeShiftToggle" then nativeChanged() end end)
+    connect(parent.ChildRemoved,function(obj) if obj.Name=="WASDNativeShiftToggle" then nativeChanged() end end)
+end
+toggle("Câmera estável no Shift",function() return config.stableCamera end,function(v) clearShiftLock(); config.stableCamera=v end)
+toggle("Mira padrão no Shift Lock",function() return config.shiftCursor end,function(v) config.shiftCursor=v; refreshCursor() end)
+stepper("Suavidade do Shift Lock","shiftSmooth",60,300,20,function(v) return v.." ms" end,function() end)
+toggle("Mostrar controle de movimento",function() return config.showWASD end,function(v) releaseAll(); config.showWASD=v; visibility() end)
+toggle("Mostrar teclas extras",function() return config.showExtras end,function(v) releaseAll(); config.showExtras=v; visibility() end)
+toggle("Barra de arraste",function() return config.showHandle end,function(v) config.showHandle=v; layoutWASD() end)
+toggle("Bordas brancas",function() return config.border end,function(v) config.border=v; refreshStyle() end)
+toggle("Bloquear HUD",function() return config.hudLocked end,function(v) config.hudLocked=v; if v then setEdit(false) end; drags={}; layoutWASD(); visibility() end)
+toggle("Modo minimalista",function() return config.minimal end,function(v) config.minimal=v; layoutWASD(); visibility() end)
+toggle("Realce ao pressionar",function() return config.feedback end,function(v) releaseAll(); config.feedback=v; refreshShift() end)
+toggle("Vibração (se suportada)",function() return config.vibration end,function(v) config.vibration=v; if v then pulse() end end)
+toggle("Área de câmera experimental",function() return config.cameraPad end,function(v) releaseAll(); config.cameraPad=v; visibility() end)
+toggle("1–9 equipar ferramentas locais",function() return config.quickTools end,function(v) releaseAll(); config.quickTools=v end)
+toggle("Salvar automaticamente",function() return config.autoSave end,function(v) config.autoSave=v; save(true) end)
+local px=function(v) return tostring(math.floor(v+0.5)).." px" end
+stepper("Zona morta radial","deadZone",10,100,5,function(v) return v.."% do botão" end,releaseAll)
+stepper("Margem de toque","touchPadding",0,30,2,px,function() releaseAll(); updateExtras() end)
+stepper("Sensibilidade X","sensitivityX",25,250,10,function(v) return v.."%" end,function() end)
+stepper("Sensibilidade Y","sensitivityY",25,250,10,function(v) return v.."%" end,function() end)
+stepper("Tamanho WASD","size",30,95,5,px,layoutWASD)
+stepper("Tamanho joystick","joystickSize",90,220,10,px,layoutWASD)
+stepper("Zona morta joystick","joystickDeadZone",0,40,2,function(v) return v.."%" end,releaseAll)
+stepper("Tamanho extra","extraSize",30,95,5,px,updateExtras)
+stepper("Espaçamento","gap",2,20,2,px,layoutWASD)
+stepper("Transparência","transparency",0,0.9,0.05,function(v) return math.floor(v*100+0.5).."%" end,refreshStyle)
+local function option(text,fn)
+    local f=row(34); local b=button(f,text,100,34); b.Size=UDim2.fromScale(1,1); b.ZIndex=8; b.Activated:Connect(fn)
+end
+-- Editor individual: os valores locais têm prioridade sobre o tema global.
+local function pageButton(page,txt,fn)
+    local b=button(page,txt,100,34); b.Size=UDim2.new(1,-5,0,34); b.ZIndex=8
+    b.Activated:Connect(fn); return b
+end
+local chosen="LeftShift"
+local chosenText=label(individualPage,"",30); chosenText.ZIndex=8
+local function cycleExtra(delta)
+    local ids={}
+    for _,spec in ipairs(specs) do if config.keys[spec[1]] then table.insert(ids,spec[1]) end end
+    if #ids==0 then chosen=nil; refreshIndividual(); return end
+    local idx=table.find(ids,chosen) or (delta>0 and 0 or 1)
+    chosen=ids[(idx-1+delta)%#ids+1]; refreshIndividual()
+end
+pageButton(individualPage,"Selecionar anterior",function() cycleExtra(-1) end)
+pageButton(individualPage,"Selecionar próximo",function() cycleExtra(1) end)
+local individualRefreshers={}
+local function getStyleValue(k)
+    local st=chosen and individual(chosen) or {}
+    if st[k]~=nil then return st[k] end
+    if k=="width" or k=="height" then return config.extraSize end
+    if k=="transparency" then return config.transparency end
+    if k=="radius" then return 8 end
+    if k=="hitbox" then return config.touchPadding end
+    if k=="toggle" then return false end
+    if k=="border" then return config.border end
+    return true
+end
+local function setStyleValue(k,v)
+    if not chosen or not config.keys[chosen] then return end
+    releaseAll(); config.styles[chosen]=config.styles[chosen] or {}; config.styles[chosen][k]=v
+    updateExtras(); refreshStyle(); refreshIndividual(); save(false)
+end
+for _,spec in ipairs({{"Largura","width",25,160,5},{"Altura","height",25,160,5},{"Transparência","transparency",0,0.95,0.05},{"Cantos","radius",0,40,2},{"Margem de toque","hitbox",0,30,2}}) do
+    local name,k,lo,hi,step=table.unpack(spec)
+    local f=Instance.new("Frame",individualPage); f.Size=UDim2.new(1,-5,0,34); f.BackgroundTransparency=1; f.ZIndex=7
+    local minus=button(f,"-",35,34); minus.ZIndex=8
+    local plus=button(f,"+",35,34); plus.Position=UDim2.new(1,-35,0,0); plus.ZIndex=8
+    local l=label(f,"",34); l.Position=UDim2.fromOffset(39,0); l.Size=UDim2.new(1,-78,1,0); l.ZIndex=8
+    table.insert(individualRefreshers,function() local v=getStyleValue(k); l.Text=name..": "..(k=="transparency" and tostring(math.floor(v*100+0.5)).."%" or px(v)) end)
+    minus.Activated:Connect(function() setStyleValue(k,math.clamp(getStyleValue(k)-step,lo,hi)) end)
+    plus.Activated:Connect(function() setStyleValue(k,math.clamp(getStyleValue(k)+step,lo,hi)) end)
+end
+for _,spec in ipairs({{"Mostrar texto","label"},{"Borda branca","border"},{"Alternar (em vez de segurar)","toggle"}}) do
+    local name,k=spec[1],spec[2]
+    local b=pageButton(individualPage,"",function() setStyleValue(k,not getStyleValue(k)) end)
+    table.insert(individualRefreshers,function() b.Text=name..": "..(getStyleValue(k) and "SIM" or "NÃO") end)
+end
+pageButton(individualPage,"Restaurar estilo deste botão",function()
+    if chosen then config.styles[chosen]=nil; updateExtras(); refreshStyle(); save(false) end
+end)
+pageButton(individualPage,"Restaurar posição deste botão",function()
+    if chosen then config.positions[chosen]=nil; updateExtras(); save(false) end
+end)
+refreshIndividual=function()
+    if not chosen or not config.keys[chosen] then
+        chosen=nil; for _,spec in ipairs(specs) do if config.keys[spec[1]] then chosen=spec[1]; break end end
+    end
+    chosenText.Text=chosen and ("Botão: "..chosen) or "Ative uma tecla na aba Teclas"
+    for _,f in ipairs(individualRefreshers) do f() end
+end
+pageButton(individualPage,"Ativar teclas 1–9",function()
+    releaseAll(); for id in pairs(numberSlots) do config.keys[id]=true end; updateExtras(); save(false)
+end)
+pageButton(individualPage,"Ocultar teclas 1–9",function()
+    releaseAll(); for id in pairs(numberSlots) do config.keys[id]=nil end; updateExtras(); save(false)
+end)
+-- HUD: selecione um slot e salve/carregue uma cópia independente do layout.
+local hudInfo=label(hudPage,"",38); hudInfo.ZIndex=8
+local slotButtons={}
+local confirmSlot=nil
+local function refreshHUD()
+    for i,b in ipairs(slotButtons) do
+        local saved=profiles[tostring(i)]
+        b.Text=(selectedSlot==i and "> " or "").."HUD "..i..(type(saved)=="table" and " — salvo" or " — vazio")
+        b.TextColor3=selectedSlot==i and WHITE or GRAY
+    end
+    hudInfo.Text="Selecionado: HUD "..selectedSlot..(activeSlot and (" | Carregado: "..activeSlot) or " | Layout atual")
+end
+for i=1,5 do
+    slotButtons[i]=pageButton(hudPage,"",function() selectedSlot=i; confirmSlot=nil; saveProfiles(); refreshHUD() end)
+end
+pageButton(hudPage,"Salvar HUD selecionado",function()
+    local id=tostring(selectedSlot)
+    if profiles[id] and confirmSlot~=selectedSlot then
+        confirmSlot=selectedSlot; status.Text="Toque novamente para substituir HUD "..id; task.delay(4,function() confirmSlot=nil end); return
+    end
+    confirmSlot=nil
+    profiles[id]=HttpService:JSONDecode(HttpService:JSONEncode(config))
+    activeSlot=selectedSlot; local disk=saveProfiles(); save(true); refreshHUD()
+    status.Text=disk and "HUD salvo no arquivo" or "HUD salvo nesta sessão"
+end)
+pageButton(hudPage,"Carregar HUD selecionado",function()
+    local snapshot=profiles[tostring(selectedSlot)]
+    if type(snapshot)~="table" then status.Text="Este HUD está vazio"; return end
+    releaseAll(); clearShiftLock(); drags={}; edit=false; hidden=false
+    applyConfig(snapshot); refreshAll(); place(menu,"menu",{0.78,0.08}); place(panel,"panel",{0.5,0.12})
+    activeSlot=selectedSlot; save(true); refreshHUD(); status.Text="HUD "..selectedSlot.." carregado"
+end)
+pageButton(hudPage,"Novo layout padrão (sem apagar HUDs)",function()
+    releaseAll(); clearShiftLock(); drags={}; edit=false; hidden=false; config=defaults(); activeSlot=nil
+    refreshAll(); place(menu,"menu",{0.78,0.08}); place(panel,"panel",{0.5,0.12}); save(true); refreshHUD()
+end)
+-- Compartilhamento somente de configurações do HUD; nenhum dado de conta.
+local SHARE_FILE="HUD_Compartilhado.json"
+local jsonBox=Instance.new("TextBox",hudPage)
+jsonBox.Size=UDim2.new(1,-5,0,84); jsonBox.Text=""; jsonBox.PlaceholderText="Cole ou copie o JSON do HUD"
+jsonBox.ClearTextOnFocus=false; jsonBox.MultiLine=true; jsonBox.TextWrapped=true; jsonBox.TextSize=11
+jsonBox.TextColor3=WHITE; jsonBox.PlaceholderColor3=GRAY; jsonBox.ZIndex=8; style(jsonBox,6)
+local function importSharedHUD(raw)
+    if type(raw)~="string" or #raw>100000 then status.Text="JSON inválido ou muito grande"; return end
+    local ok,data=pcall(HttpService.JSONDecode,HttpService,raw)
+    if not ok or type(data)~="table" or type(data.positions)~="table" or type(data.keys)~="table" then status.Text="JSON de HUD inválido"; return end
+    releaseAll(); clearShiftLock(); drags={}; edit=false; hidden=false
+    applyConfig(data); activeSlot=nil; refreshAll(); place(menu,"menu",{0.78,0.08}); place(panel,"panel",{0.5,0.12}); save(true); refreshHUD()
+    status.Text="HUD importado; salve em um slot se desejar"
+end
+pageButton(hudPage,"Compartilhar HUD (arquivo JSON)",function()
+    local raw=HttpService:JSONEncode(config)
+    jsonBox.Text=raw
+    if type(writefile)=="function" then
+        local ok=pcall(writefile,SHARE_FILE,raw)
+        if ok then status.Text="Arquivo: "..SHARE_FILE; return end
+    end
+    status.Text="Sem acesso a arquivos; copie o JSON"
+end)
+pageButton(hudPage,"Importar HUD (arquivo JSON)",function()
+    if type(readfile)~="function" then status.Text="Sem acesso a arquivos; cole o JSON"; return end
+    local ok,raw=pcall(readfile,SHARE_FILE)
+    if not ok or type(raw)~="string" then status.Text="Arquivo não encontrado: "..SHARE_FILE; return end
+    if #raw>100000 then status.Text="JSON muito grande"; return end
+    jsonBox.Text=raw
+    importSharedHUD(raw)
+end)
+pageButton(hudPage,"Copiar JSON do layout atual",function()
+    jsonBox.Text=HttpService:JSONEncode(config)
+    status.Text="Selecione e copie o JSON do campo"
+end)
+pageButton(hudPage,"Importar JSON colado",function() importSharedHUD(jsonBox.Text) end)
+refreshHUD()
+option("Salvar layout agora",function() save(true) end)
+option("Restaurar posições",function() releaseAll(); config.positions=defaults().positions; refreshAll(); place(menu,"menu",{0.78,0.08}); place(panel,"panel",{0.5,0.12}); save(true) end)
+local resetConfirm=false
+option("Restaurar todas as configurações",function()
+    if not resetConfirm then resetConfirm=true; status.Text="Toque novamente para confirmar"; task.delay(3,function() resetConfirm=false end); return end
+    resetConfirm=false; releaseAll(); clearShiftLock(); config=defaults(); hidden=false; edit=false; refreshAll(); place(menu,"menu",{0.78,0.08}); place(panel,"panel",{0.5,0.12}); save(true)
+end)
+option("Fechar interface",function() save(true); gui:Destroy() end)
+-- Menu aberto: libera controles ativos; modo edição mantém os botões visíveis.
+connect(panel:GetPropertyChangedSignal("Visible"),function()
+    menuOpen=panel.Visible
+    releaseAll(); drags={}
+    if menuOpen then clearShiftLock() end
+    visibility()
+end)
+settingsBtn.Activated:Connect(function() panel.Visible=not panel.Visible; if panel.Visible then place(panel,"panel",{0.5,0.12}) end end)
+hideBtn.Activated:Connect(function() releaseAll(); clearShiftLock(); hidden=not hidden; visibility() end)
+local function fit()
+    local w,h=screenSize()
+    panel.Size=UDim2.fromOffset(math.min(340,math.max(150,w-12)),math.min(380,math.max(120,h-12)))
+    title.Size=UDim2.new(1,-46,0,30)
+    for i,b in ipairs({tabA,tabB,tabC,tabD,tabE}) do
+        b.Size=UDim2.new(1/5,-3,1,0); b.Position=UDim2.new((i-1)/5,1,0,0); b.TextSize=10
+    end
+    grid.CellSize=UDim2.new(1/3,-5,0,34); comboGrid.CellSize=grid.CellSize
+    for id,info in pairs(movable) do if info.obj.Parent then place(info.obj,id,info.fallback) end end
+end
+connect(root:GetPropertyChangedSignal("AbsoluteSize"),function() task.defer(function() if alive then fit() end end) end)
+gui.Destroying:Connect(function()
+    alive=false; releaseAll(); clearShiftLock(); RunService:UnbindFromRenderStep(renderName); RunService:UnbindFromRenderStep(shiftRenderName); RunService:UnbindFromRenderStep(cameraRenderName)
+    cursorGui:Destroy()
+    for _,c in ipairs(connections) do c:Disconnect() end
+end)
+-- Menu has independent opacity; changing the HUD theme must not obscure options.
+for obj in pairs(styled) do
+    if obj==panel or obj:IsDescendantOf(panel) then obj:SetAttribute("MenuStyle",true) end
+end
+refreshAll(); place(menu,"menu",{0.78,0.08}); place(panel,"panel",{0.5,0.12})
+task.defer(function() if alive then fit() end end)
+print("WASD Mobile PT-BR V11 carregado. Abra Configurações para selecionar o formato e o Shift Lock.")
